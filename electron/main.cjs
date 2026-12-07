@@ -109,6 +109,7 @@ function publicStatus() {
     storageEncrypted: storageEncryptionAvailable(),
     lastSyncAt: credentials.lastSyncAt || null,
     provider,
+    writeAccess: Boolean(PROVIDERS[provider]?.hasWriteAccess?.(credentials.token)),
   }
 }
 
@@ -175,10 +176,10 @@ async function startOAuthFlow() {
       const code = incoming.searchParams.get('code')
       const oauthError = incoming.searchParams.get('error')
       if (returnedState !== state) {
+        // A tab from an earlier attempt (before a restart or a second click) can reach this
+        // server. Reject it, but keep the current attempt alive instead of cancelling it.
         response.writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
-        response.end(oauthPage(false, 'The request security check is invalid.'))
-        mainWindow?.webContents.send('fitbit:auth-complete', { ok: false, error: 'Invalid OAuth state.' })
-        closeOAuthServer()
+        response.end(oauthPage(false, 'This sign-in page is from an earlier attempt. Close it and use the newest Google tab, or start again from OpenFit.'))
         return
       }
       if (oauthError || !code) {
@@ -336,7 +337,7 @@ function localIsoDate(now = new Date()) {
 }
 
 function createWindow() {
-  nativeTheme.themeSource = 'dark'
+  nativeTheme.themeSource = 'system'
   const devUrl = developmentUrl()
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -345,7 +346,7 @@ function createWindow() {
     minHeight: 680,
     icon: APP_ICON_PATH,
     show: false,
-    backgroundColor: '#101112',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#111318' : '#f1f3f8',
     title: 'OpenFit',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 14, y: 15 },
@@ -417,6 +418,77 @@ function registerIpc() {
     } finally {
       syncInFlight = null
     }
+  })
+  async function writeSession() {
+    let credentials = await validAccessToken(getCredentials())
+    const service = providerFor(credentials)
+    if (typeof service.createLogEntry !== 'function') throw new Error('Logging needs the Google Health connection.')
+    if (!service.hasWriteAccess(credentials.token)) {
+      throw new Error('OpenFit needs permission to write. Open Settings, choose Reauthorize, and approve the new permissions.')
+    }
+    return { service, accessToken: credentials.token.access_token }
+  }
+  function forgetDay(date) {
+    writeSecure(cacheFile, healthCache.dropDay(readSecure(cacheFile, null), date))
+  }
+  function permissionAware(error) {
+    if (error?.status === 403) {
+      return new Error('Google Health refused the change. Open Settings, choose Reauthorize, and approve the new permissions.')
+    }
+    return error
+  }
+  trustedHandle('fitbit:list-entries', async (date) => {
+    if (!validSyncDate(String(date))) throw new Error('Invalid date.')
+    const { service, accessToken } = await writeSession()
+    try {
+      return await service.listLoggedEntries(accessToken, String(date))
+    } catch (error) {
+      throw permissionAware(error)
+    }
+  })
+  trustedHandle('fitbit:delete-entry', async (name, date) => {
+    if (!validSyncDate(String(date))) throw new Error('Invalid date.')
+    const { service, accessToken } = await writeSession()
+    try {
+      await service.deleteLoggedEntry(accessToken, String(name))
+    } catch (error) {
+      throw permissionAware(error)
+    }
+    forgetDay(String(date))
+    return { ok: true }
+  })
+  trustedHandle('fitbit:update-entry', async (name, entry, date) => {
+    if (!validSyncDate(String(date))) throw new Error('Invalid date.')
+    const { service, accessToken } = await writeSession()
+    try {
+      await service.updateLoggedEntry(accessToken, String(name), entry)
+    } catch (error) {
+      throw permissionAware(error)
+    }
+    forgetDay(String(date))
+    forgetDay(new Date(Number(entry.startMs) + Number(entry.utcOffsetSeconds) * 1000).toISOString().slice(0, 10))
+    return { ok: true }
+  })
+  trustedHandle('fitbit:log-entry', async (entry) => {
+    let credentials = getCredentials()
+    credentials = await validAccessToken(credentials)
+    const service = providerFor(credentials)
+    if (typeof service.createLogEntry !== 'function') throw new Error('Logging needs the Google Health connection.')
+    if (!service.hasWriteAccess(credentials.token)) {
+      throw new Error('OpenFit needs permission to write. Open Settings, choose Reauthorize, and approve the new permissions.')
+    }
+    try {
+      await service.createLogEntry(credentials.token.access_token, entry)
+    } catch (error) {
+      if (error?.status === 403) {
+        throw new Error('Google Health refused the write. Open Settings, choose Reauthorize, and approve the new permissions.')
+      }
+      throw error
+    }
+    // Forget the cached day so the next sync reads the new entry from Google.
+    const date = new Date(Number(entry.startMs) + Number(entry.utcOffsetSeconds) * 1000).toISOString().slice(0, 10)
+    writeSecure(cacheFile, healthCache.dropDay(readSecure(cacheFile, null), date))
+    return { ok: true, date }
   })
   trustedHandle('fitbit:export-data', async () => {
     const cached = healthCache.normalizeArchive(readSecure(cacheFile, null))

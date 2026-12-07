@@ -228,6 +228,6 @@ No Codex model name is hard-coded in this repository. The app-server selects its
 - [Google OAuth for installed applications](https://developers.google.com/identity/protocols/oauth2/native-app)
 - [Fitbit OAuth 2.0 with PKCE](https://dev.fitbit.com/build/reference/web-api/developer-guide/authorization/)
 
-Icons: Nucleo Essential Outline (c) Nucleo, used under the [Nucleo license](https://nucleoapp.com/license/).
+Icons: [Material Symbols](https://github.com/marella/material-symbols) (Rounded), licensed under Apache-2.0. Fonts: Figtree and Inter under the SIL Open Font License.
 
 The information displayed by OpenFit is not a diagnosis or medical advice.

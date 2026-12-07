@@ -3,6 +3,8 @@ import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
 import type { ActivityItem, DashboardData, FitbitAuthStatus, PageId, TimePoint } from '@/types'
 import { BulletChart, ColumnChart, LineChart, RadialProgress, SleepStageBar, SleepStageTimeline } from './Charts'
+import { activityIconFor } from './activity-icon'
+import { useUnits, type Units } from '@/lib/units'
 import { DuoIcon, EmptyValue, MetricTile, Panel, PanelHeader } from './Shared'
 import type { AppIcon } from './icons'
 import {
@@ -15,6 +17,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CloudIcon,
+  OxygenIcon,
   DeviceIcon,
   DistanceIcon,
   DurationIcon,
@@ -112,7 +115,7 @@ function presentSignals(signals: Array<Signal | null>): Signal[] {
   return signals.filter((signal): signal is Signal => signal !== null)
 }
 
-function overnightSignals(data: DashboardData): Signal[] {
+function overnightSignals(data: DashboardData, units: Units): Signal[] {
   const hrvDetails = [
     hasValue(data.health.hrvDeepSleepRmssdMs) ? `deep ${formatDecimal(data.health.hrvDeepSleepRmssdMs)} ms` : null,
     hasValue(data.health.nonRemHeartRate) ? `non-REM ${formatNumber(data.health.nonRemHeartRate)} bpm` : null,
@@ -122,33 +125,28 @@ function overnightSignals(data: DashboardData): Signal[] {
     ? `Range ${formatDecimal(data.health.spo2Min)}–${formatDecimal(data.health.spo2Max)}%`
     : 'Average saturation'
   const temperatureDetails = [
-    hasValue(data.health.skinNightlyTemperatureCelsius) ? `night ${formatDecimal(data.health.skinNightlyTemperatureCelsius)}°` : null,
-    hasValue(data.health.skinBaselineTemperatureCelsius) ? `baseline ${formatDecimal(data.health.skinBaselineTemperatureCelsius)}°` : null,
-    hasValue(data.health.skinTemperatureStddev30dCelsius) ? `30d σ ${formatDecimal(data.health.skinTemperatureStddev30dCelsius, 2)}°` : null,
+    hasValue(data.health.skinNightlyTemperatureCelsius) ? `night ${formatDecimal(units.temperature(data.health.skinNightlyTemperatureCelsius))}°` : null,
+    hasValue(data.health.skinBaselineTemperatureCelsius) ? `baseline ${formatDecimal(units.temperature(data.health.skinBaselineTemperatureCelsius))}°` : null,
+    hasValue(data.health.skinTemperatureStddev30dCelsius) ? `30d σ ${formatDecimal(units.temperatureDelta(data.health.skinTemperatureStddev30dCelsius), 2)}°` : null,
   ].filter(Boolean).join(' · ')
   return presentSignals([
     hasValue(data.health.hrvMs) ? { label: 'HRV', value: formatDecimal(data.health.hrvMs), unit: 'ms', note: hrvDetails || 'Average heart rate variability', icon: SignalIcon } : null,
-    hasValue(data.health.spo2) ? { label: 'Oxygen', value: formatDecimal(data.health.spo2), unit: '%', note: spo2Details, icon: CloudIcon } : null,
+    hasValue(data.health.spo2) ? { label: 'Oxygen', value: formatDecimal(data.health.spo2), unit: '%', note: spo2Details, icon: OxygenIcon } : null,
     hasValue(data.health.breathingRate) ? { label: 'Breathing', value: formatDecimal(data.health.breathingRate), unit: 'rpm', note: 'Nightly rate', icon: BreathingIcon } : null,
     hasValue(data.health.skinTemperature) ? {
       label: 'Temperature',
-      value: `${data.health.skinTemperature > 0 ? '+' : ''}${formatDecimal(data.health.skinTemperature)}`,
-      unit: '°C',
+      value: `${data.health.skinTemperature > 0 ? '+' : ''}${formatDecimal(units.temperatureDelta(data.health.skinTemperature))}`,
+      unit: units.temperatureUnit,
       note: temperatureDetails || 'Skin temperature variation',
       icon: GaugeIcon,
     } : null,
-    hasValue(data.health.coreTemperature) ? { label: 'Body temperature', value: formatDecimal(data.health.coreTemperature), unit: '°C', note: 'Latest reading', icon: GaugeIcon } : null,
+    hasValue(data.health.coreTemperature) ? { label: 'Body temperature', value: formatDecimal(units.temperature(data.health.coreTemperature)), unit: units.temperatureUnit, note: 'Latest reading', icon: GaugeIcon } : null,
   ])
 }
 
-function formatPace(secondsPerMeter: number | null | undefined) {
-  if (!hasValue(secondsPerMeter) || secondsPerMeter <= 0) return null
-  const secondsPerKm = Math.round(secondsPerMeter * 1000)
-  return `${Math.floor(secondsPerKm / 60)}:${String(secondsPerKm % 60).padStart(2, '0')} min/km`
-}
-
 function CompactActivity({ item, detailed = false }: { item: ActivityItem; detailed?: boolean }) {
-  const pace = formatPace(item.averagePaceSecondsPerMeter)
+  const units = useUnits()
+  const pace = units.pace(item.averagePaceSecondsPerMeter)
   const zoneDetails = [
     hasValue(item.heartZoneMinutes?.light) && item.heartZoneMinutes.light > 0 ? `Light ${formatNumber(item.heartZoneMinutes.light)} min` : null,
     hasValue(item.heartZoneMinutes?.moderate) && item.heartZoneMinutes.moderate > 0 ? `Moderate ${formatNumber(item.heartZoneMinutes.moderate)} min` : null,
@@ -157,14 +155,14 @@ function CompactActivity({ item, detailed = false }: { item: ActivityItem; detai
   ].filter((value): value is string => Boolean(value))
   return (
     <div className={`activity-row ${detailed ? 'is-detailed' : ''}`}>
-      <DuoIcon icon={ActivityIcon} className="activity-icon" />
+      <DuoIcon icon={activityIconFor(item.name)} className="activity-icon" />
       <div className="activity-copy">
         <strong>{item.name}</strong>
         <span>{formatDate(item.date, { day: 'numeric', month: 'short' })}{item.time ? ` · ${item.time}` : ''}</span>
       </div>
       <div className="activity-meta">
         {item.durationMinutes > 0 && <span>{item.durationMinutes} min</span>}
-        {hasValue(item.distanceKm) && <span>{formatDecimal(item.distanceKm)} km</span>}
+        {hasValue(item.distanceKm) && <span>{formatDecimal(units.distance(item.distanceKm))} {units.distanceUnit}</span>}
         {hasValue(item.averageHeartRate) && <span>{formatNumber(item.averageHeartRate)} bpm</span>}
         {detailed && hasValue(item.calories) && <span>{formatNumber(item.calories)} kcal</span>}
       </div>
@@ -300,12 +298,16 @@ function HomeSection({ id, title, children }: { id: string; title: string; child
   )
 }
 
+const SUMMARY_RING_RADIUS = 41
+const SUMMARY_RING_CIRCUMFERENCE = 2 * Math.PI * SUMMARY_RING_RADIUS
+
 function DailySummaryMetric({
   category,
   icon: Icon,
   label,
   value,
   note,
+  progress = null,
   onClick,
 }: {
   category: HomeCategory
@@ -313,11 +315,29 @@ function DailySummaryMetric({
   label: string
   value: string
   note: string
+  /** 0 to 1 share of a goal. Without it the ring is drawn full and faint. */
+  progress?: number | null
   onClick: () => void
 }) {
+  const share = progress === null ? 1 : Math.min(1, Math.max(0, progress))
   return (
     <Panel className="daily-summary-metric" category={category} onClick={onClick} ariaLabel={`${label}: ${value}, ${note}`}>
-      <DuoIcon icon={Icon} className="daily-summary-icon" />
+      <span className="summary-ring" aria-hidden="true">
+        <svg className="summary-ring-svg" viewBox="0 0 100 100">
+          <circle className="summary-track" cx="50" cy="50" r={SUMMARY_RING_RADIUS} />
+          {progress !== null && (
+            <circle
+              className="summary-arc"
+              cx="50"
+              cy="50"
+              r={SUMMARY_RING_RADIUS}
+              strokeDasharray={SUMMARY_RING_CIRCUMFERENCE}
+              strokeDashoffset={SUMMARY_RING_CIRCUMFERENCE * (1 - share)}
+            />
+          )}
+        </svg>
+        <DuoIcon icon={Icon} />
+      </span>
       <span className="daily-summary-copy"><small>{label}</small><strong>{value}</strong><span>{note}</span></span>
     </Panel>
   )
@@ -359,6 +379,7 @@ function VitalSnapshot({
 }
 
 export function TodayView({ data, navigate }: ViewProps) {
+  const units = useUnits()
   const analysis = analyzeHome(data)
   const stepsByHour = hourlyBuckets(data.activity.stepsIntraday)
   const steps = hasValue(data.activity.steps) ? data.activity.steps : null
@@ -397,16 +418,16 @@ export function TodayView({ data, navigate }: ViewProps) {
       id: 'breathing', label: 'Breathing', value: `${formatDecimal(data.health.breathingRate)} rpm`,
     } : null,
     hasValue(data.health.skinTemperature) ? {
-      id: 'temperature', label: 'Temperature', value: `${data.health.skinTemperature > 0 ? '+' : ''}${formatDecimal(data.health.skinTemperature)} °C`,
+      id: 'temperature', label: 'Temperature', value: `${data.health.skinTemperature > 0 ? '+' : ''}${formatDecimal(units.temperatureDelta(data.health.skinTemperature))} ${units.temperatureUnit}`,
     } : null,
     hasValue(data.health.coreTemperature) ? {
-      id: 'core-temperature', label: 'Body temperature', value: `${formatDecimal(data.health.coreTemperature)} °C`,
+      id: 'core-temperature', label: 'Body temperature', value: `${formatDecimal(units.temperature(data.health.coreTemperature))} ${units.temperatureUnit}`,
     } : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null)
   const bodySnapshots = [
-    hasValue(data.body.weightKg) ? { label: 'Weight', value: `${formatDecimal(data.body.weightKg)} kg`, note: data.body.weightGoalKg === null ? 'Latest measurement' : `${data.body.weightKg >= data.body.weightGoalKg ? '+' : '−'}${formatDecimal(Math.abs(data.body.weightKg - data.body.weightGoalKg))} kg · goal` } : null,
+    hasValue(data.body.weightKg) ? { label: 'Weight', value: `${formatDecimal(units.weight(data.body.weightKg))} ${units.weightUnit}`, note: data.body.weightGoalKg === null ? 'Latest measurement' : `${data.body.weightKg >= data.body.weightGoalKg ? '+' : '−'}${formatDecimal(Math.abs(units.weight(data.body.weightKg) - units.weight(data.body.weightGoalKg)))} ${units.weightUnit} · goal` } : null,
     hasValue(data.body.bodyFat) ? { label: 'Body fat', value: `${formatDecimal(data.body.bodyFat)}%`, note: 'Estimate' } : null,
-    hasValue(data.body.waterMl) ? { label: 'Water', value: `${formatNumber(data.body.waterMl)} ml`, note: data.body.waterGoalMl === null || data.body.waterGoalMl <= 0 ? 'Log' : `${Math.round(data.body.waterMl / data.body.waterGoalMl * 100)}% of goal` } : null,
+    hasValue(data.body.waterMl) ? { label: 'Water', value: `${formatNumber(units.volume(data.body.waterMl))} ${units.volumeUnit}`, note: data.body.waterGoalMl === null || data.body.waterGoalMl <= 0 ? 'Log' : `${Math.round(data.body.waterMl / data.body.waterGoalMl * 100)}% of goal` } : null,
     hasValue(data.body.caloriesIn) ? { label: 'Calories', value: `${formatNumber(data.body.caloriesIn)} kcal`, note: 'Log' } : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null)
 
@@ -424,8 +445,8 @@ export function TodayView({ data, navigate }: ViewProps) {
         <div className="home-dashboard">
           <HomeSection id="overview" title="Overview">
             <div className="daily-summary-grid">
-              <DailySummaryMetric category="activity" icon={StepsIcon} label="Movement" value={hasSteps ? formatNumber(steps) : '—'} note={hasSteps ? activityNote : 'Unavailable'} onClick={() => navigate('activity')} />
-              <DailySummaryMetric category="sleep" icon={SleepIcon} label="Sleep" value={hasSleep ? sleepPrimaryValue : '—'} note={hasSleep ? sleepNote : 'Unavailable'} onClick={() => navigate('sleep')} />
+              <DailySummaryMetric category="activity" icon={StepsIcon} label="Movement" value={hasSteps ? formatNumber(steps) : '—'} note={hasSteps ? activityNote : 'Unavailable'} progress={hasSteps ? analysis.stepsGoalProgress : null} onClick={() => navigate('activity')} />
+              <DailySummaryMetric category="sleep" icon={SleepIcon} label="Sleep" value={hasSleep ? sleepPrimaryValue : '—'} note={hasSleep ? sleepNote : 'Unavailable'} progress={hasValue(data.sleep.totalMinutes) && hasValue(data.sleep.goalMinutes) && data.sleep.goalMinutes > 0 ? data.sleep.totalMinutes / data.sleep.goalMinutes : null} onClick={() => navigate('sleep')} />
               <DailySummaryMetric category="heart" icon={HeartIcon} label="Resting heart rate" value={hasValue(data.health.restingHeartRate) ? `${formatNumber(data.health.restingHeartRate)} bpm` : '—'} note={hasValue(data.health.restingHeartRate) ? heartNote : 'Unavailable'} onClick={() => navigate('health')} />
             </div>
           </HomeSection>
@@ -433,22 +454,18 @@ export function TodayView({ data, navigate }: ViewProps) {
           <HomeSection id="activity-recovery" title="Activity and recovery">
             <div className="home-core-grid">
             {hasSteps && (
-              <Panel className="home-movement-card" category="activity" onClick={() => navigate('activity')} ariaLabel="Open Activity">
+              <Panel className="home-movement-card" category="activity" onClick={() => navigate('activity')} ariaLabel="Open Fitness">
                 <PanelHeader title="Movement" icon={StepsIcon} action={<ChevronRightIcon aria-hidden="true" />} />
-                <div className="home-card-lead">
-                  <div><strong>{formatNumber(steps)}</strong><span>steps</span></div>
-                  {data.activity.stepsGoal !== null && data.activity.stepsGoal > 0 && <RadialProgress value={steps} max={data.activity.stepsGoal} color="var(--category-activity)" label="goal" valueLabel={`${Math.round(steps / data.activity.stepsGoal * 100)}%`} size={78} />}
-                </div>
                 {data.activity.stepsIntraday.length > 0 && (
                   <div className="home-primary-chart">
                     <div className="home-chart-label"><span>Steps per hour</span></div>
-                    <ColumnChart values={stepsByHour.values} labels={stepsByHour.labels} xValues={stepsByHour.xValues} color="var(--category-activity)" height={156} compact showRangeLabels formatter={(value) => `${formatNumber(value)} steps`} ariaLabel="Steps per hour on the selected day" />
+                    <ColumnChart values={stepsByHour.values} labels={stepsByHour.labels} xValues={stepsByHour.xValues} color="var(--category-activity)" height={230} compact showRangeLabels formatter={(value) => `${formatNumber(value)} steps`} ariaLabel="Steps per hour on the selected day" />
                   </div>
                 )}
                 <div className="home-fact-row">
                   {hasValue(data.activity.activeMinutes) && <TinyStat label="Active minutes" value={formatNumber(data.activity.activeMinutes)} unit=" min" />}
                   {hasValue(data.activity.zoneMinutes) && <TinyStat label="Zone minutes" value={formatNumber(data.activity.zoneMinutes)} unit=" min" />}
-                  {hasValue(data.activity.distanceKm) && <TinyStat label="Distance" value={formatDecimal(data.activity.distanceKm)} unit=" km" />}
+                  {hasValue(data.activity.distanceKm) && <TinyStat label="Distance" value={formatDecimal(units.distance(data.activity.distanceKm))} unit={` ${units.distanceUnit}`} />}
                   {hasValue(data.activity.sedentaryMinutes) && <TinyStat label="Sedentary time" value={formatMinutes(data.activity.sedentaryMinutes)} />}
                 </div>
               </Panel>
@@ -460,8 +477,13 @@ export function TodayView({ data, navigate }: ViewProps) {
                   <Panel className="home-sleep-overview" category="sleep" onClick={() => navigate('sleep')} ariaLabel="Open Sleep">
                     <PanelHeader title="Sleep" icon={SleepIcon} action={<ChevronRightIcon aria-hidden="true" />} />
                     <div className="sleep-overview-lead">
-                      <div className="sleep-overview-duration"><strong>{sleepPrimaryValue}</strong>{(data.sleep.startTime || data.sleep.endTime) && <span>{formatTime(data.sleep.startTime)} – {formatTime(data.sleep.endTime)}</span>}<small>{sleepGoalNote}</small></div>
-                      {(hasValue(data.sleep.score) || hasValue(data.sleep.efficiency)) && <RadialProgress value={data.sleep.score ?? data.sleep.efficiency} color="var(--category-sleep)" label={hasValue(data.sleep.score) ? sleepScoreCategory(data.sleep.score) : 'efficiency'} valueLabel={formatNumber(data.sleep.score ?? data.sleep.efficiency)} size={68} />}
+                      <div className="sleep-overview-duration">
+                        {(data.sleep.startTime || data.sleep.endTime)
+                          ? <strong>{formatTime(data.sleep.startTime)} – {formatTime(data.sleep.endTime)}</strong>
+                          : <strong>{sleepPrimaryValue}</strong>}
+                        <small>{sleepGoalNote}</small>
+                      </div>
+                      {(hasValue(data.sleep.score) || hasValue(data.sleep.efficiency)) && <RadialProgress value={data.sleep.score ?? data.sleep.efficiency} color="var(--category-sleep)" label={hasValue(data.sleep.score) ? sleepScoreCategory(data.sleep.score) : 'efficiency'} valueLabel={formatNumber(data.sleep.score ?? data.sleep.efficiency)} size={88} />}
                     </div>
                     {data.sleep.stages.some((stage) => stage.minutes > 0) && <SleepStageBar stages={data.sleep.stages} compact showLegend={false} />}
                   </Panel>
@@ -469,7 +491,7 @@ export function TodayView({ data, navigate }: ViewProps) {
 
                 {vitalSnapshots.length > 0 && (
                   <Panel className="home-vitals-card" category="recovery" onClick={() => navigate('health')} ariaLabel="Open Health">
-                    <PanelHeader title="Nightly signals" icon={SignalIcon} action={<ChevronRightIcon aria-hidden="true" />} />
+                    <PanelHeader title="Vitals" icon={SignalIcon} action={<ChevronRightIcon aria-hidden="true" />} />
                     <div className="vital-snapshot-grid">{vitalSnapshots.map((item) => <VitalSnapshot key={item.id} {...item} />)}</div>
                   </Panel>
                 )}
@@ -547,6 +569,7 @@ export function TodayView({ data, navigate }: ViewProps) {
 }
 
 export function ActivityView({ data }: ViewProps) {
+  const units = useUnits()
   const stepValues = data.trends.map((point) => point.steps)
   const validSteps = stepValues.filter(hasValue)
   const averageSteps = validSteps.length ? validSteps.reduce((sum, value) => sum + value, 0) / validSteps.length : null
@@ -574,7 +597,7 @@ export function ActivityView({ data }: ViewProps) {
       <div className="metric-grid activity-primary-metrics">
         <MetricTile label="Steps" value={data.activity.steps} goal={data.activity.stepsGoal} icon={StepsIcon} />
         <MetricTile label="Active minutes" value={data.activity.activeMinutes} goal={data.activity.activeMinutesGoal} unit=" min" icon={ActiveIcon} />
-        <MetricTile label="Distance" value={data.activity.distanceKm} goal={data.activity.distanceGoalKm} unit=" km" icon={DistanceIcon} decimals={1} />
+        <MetricTile label="Distance" value={hasValue(data.activity.distanceKm) ? units.distance(data.activity.distanceKm) : null} goal={hasValue(data.activity.distanceGoalKm) ? units.distance(data.activity.distanceGoalKm) : null} unit={` ${units.distanceUnit}`} icon={DistanceIcon} decimals={1} />
         <MetricTile label="Calories" value={data.activity.calories} goal={data.activity.caloriesGoal} unit=" kcal" icon={CaloriesIcon} />
       </div>
       <SupportingMetrics items={supporting} />
@@ -608,10 +631,10 @@ export function ActivityView({ data }: ViewProps) {
 
       {hasActivityTrends && (
         <section>
-          <SectionTitle title="Activity trends" copy="Daily series returned by Google Health." />
+          <SectionTitle title="Fitness trends" copy="Daily series returned by Google Health." />
           <div className="metric-trend-grid">
             <MetricTrendPanel data={data} category="activity" icon={CaloriesIcon} title="Calories burned" values={data.trends.map((point) => point.calories)} formatter={(value) => `${formatNumber(value)} kcal`} />
-            <MetricTrendPanel data={data} category="activity" icon={DistanceIcon} title="Distance" values={data.trends.map((point) => point.distanceKm)} formatter={(value) => `${formatDecimal(value)} km`} />
+            <MetricTrendPanel data={data} category="activity" icon={DistanceIcon} title="Distance" values={data.trends.map((point) => point.distanceKm)} formatter={(value) => `${formatDecimal(units.distance(value))} ${units.distanceUnit}`} />
             <MetricTrendPanel data={data} category="activity" icon={ActiveIcon} title="Active minutes" values={data.trends.map((point) => point.activeMinutes)} formatter={(value) => `${formatNumber(value)} min`} />
             <MetricTrendPanel data={data} category="activity" icon={GaugeIcon} title="Zone minutes" values={data.trends.map((point) => point.zoneMinutes)} formatter={(value) => `${formatNumber(value)} min`} />
             <MetricTrendPanel data={data} category="activity" icon={DurationIcon} title="Sedentary time" values={data.trends.map((point) => point.sedentaryMinutes)} formatter={(value) => formatMinutes(value)} />
@@ -634,17 +657,17 @@ export function ActivityView({ data }: ViewProps) {
 }
 
 export function HealthView({ data }: ViewProps) {
+  const units = useUnits()
   const heartValues = data.health.heartRateIntraday.map((point) => point.value)
   const heartLabels = data.health.heartRateIntraday.map((point) => point.time)
   const restingValues = data.trends.map((point) => point.restingHeartRate)
   const restingCount = restingValues.filter(hasValue).length
-  const signals = overnightSignals(data)
+  const signals = overnightSignals(data, units)
   const secondary = presentSignals([
-    hasValue(data.health.cardioScore) ? { label: 'Cardio fitness', value: formatNumber(data.health.cardioScore), note: 'Latest score', icon: GaugeIcon } : null,
+    data.health.vo2Max || hasValue(data.health.cardioScore) ? { label: 'VO₂ max', value: data.health.vo2Max ?? formatNumber(data.health.cardioScore), unit: 'ml/kg/min', note: 'Cardio fitness score', icon: GaugeIcon } : null,
     hasValue(data.health.bloodGlucoseMgDl) ? { label: 'Blood glucose', value: formatNumber(data.health.bloodGlucoseMgDl), unit: 'mg/dL', note: 'Latest measurement', icon: WaterIcon } : null,
     hasValue(data.health.irregularRhythmAlerts) ? { label: 'Irregular rhythm', value: formatNumber(data.health.irregularRhythmAlerts), unit: 'alerts', note: 'During the synced period', icon: ShieldIcon } : null,
     data.health.ecgClassification ? { label: 'ECG', value: data.health.ecgClassification, note: 'Latest classification', icon: HeartIcon } : null,
-    data.health.vo2Max ? { label: 'VO₂ max', value: data.health.vo2Max, unit: 'ml/kg/min', note: 'Cardio fitness estimate', icon: GaugeIcon } : null,
   ])
   const hasHeartSummary = heartValues.length > 0 || hasValue(data.health.currentHeartRate) || hasValue(data.health.restingHeartRate)
   const physiologyTrendValues = [
@@ -686,7 +709,7 @@ export function HealthView({ data }: ViewProps) {
       <div className="health-grid">
         {signals.length > 0 && (
           <section>
-            <SectionTitle title="Nightly metrics" copy="Latest available measurements, without diagnostic thresholds." />
+            <SectionTitle title="Vitals" copy="Latest available measurements, without diagnostic thresholds." />
             <Panel className="signal-panel" category="heart">
               {signals.map((signal, index) => <div key={signal.label}>{index > 0 && <Separator />}<SignalRow signal={signal} /></div>)}
             </Panel>
@@ -705,14 +728,14 @@ export function HealthView({ data }: ViewProps) {
 
       {hasPhysiologyTrends && (
         <section>
-          <SectionTitle title="Physiological trends" copy="Compare measurements with your personal trends, not generic thresholds." />
+          <SectionTitle title="Vitals trends" copy="Compare measurements with your personal trends, not generic thresholds." />
           <div className="metric-trend-grid">
             <MetricTrendPanel data={data} category="heart" icon={SignalIcon} title="HRV" values={data.trends.map((point) => point.hrvMs)} formatter={(value) => `${formatDecimal(value)} ms`} />
-            <MetricTrendPanel data={data} category="heart" icon={CloudIcon} title="Average SpO₂" values={data.trends.map((point) => point.spo2)} formatter={(value) => `${formatDecimal(value)}%`} />
+            <MetricTrendPanel data={data} category="heart" icon={OxygenIcon} title="Average SpO₂" values={data.trends.map((point) => point.spo2)} formatter={(value) => `${formatDecimal(value)}%`} />
             <MetricTrendPanel data={data} category="heart" icon={BreathingIcon} title="Breathing rate" values={data.trends.map((point) => point.breathingRate)} formatter={(value) => `${formatDecimal(value)} rpm`} />
-            <MetricTrendPanel data={data} category="recovery" icon={GaugeIcon} title="Skin temperature" values={data.trends.map((point) => point.skinTemperature)} formatter={(value) => `${signedNumber(value, 1)} °C`} />
-            <MetricTrendPanel data={data} category="recovery" icon={GaugeIcon} title="Body temperature" values={data.trends.map((point) => point.coreTemperature)} formatter={(value) => `${formatDecimal(value)} °C`} />
-            <MetricTrendPanel data={data} category="heart" icon={GaugeIcon} title="Cardio fitness" values={data.trends.map((point) => point.cardioScore)} formatter={(value) => formatNumber(value)} />
+            <MetricTrendPanel data={data} category="recovery" icon={GaugeIcon} title="Skin temperature" values={data.trends.map((point) => point.skinTemperature)} formatter={(value) => `${signedNumber(units.temperatureDelta(value), 1)} ${units.temperatureUnit}`} />
+            <MetricTrendPanel data={data} category="recovery" icon={GaugeIcon} title="Body temperature" values={data.trends.map((point) => point.coreTemperature)} formatter={(value) => `${formatDecimal(units.temperature(value))} ${units.temperatureUnit}`} />
+            <MetricTrendPanel data={data} category="heart" icon={GaugeIcon} title="VO₂ max" values={data.trends.map((point) => point.cardioScore)} formatter={(value) => formatNumber(value)} />
           </div>
         </section>
       )}
@@ -837,6 +860,7 @@ function BodyMetric({ label, value, unit, icon: Icon, note }: { label: string; v
 }
 
 export function BodyView({ data }: ViewProps) {
+  const units = useUnits()
   const weightValues = data.trends.map((point) => point.weight)
   const weightCount = weightValues.filter(hasValue).length
   const hasComposition = hasValue(data.body.bmi) || hasValue(data.body.bodyFat)
@@ -853,15 +877,15 @@ export function BodyView({ data }: ViewProps) {
         {hasValue(data.body.weightKg) && (
           <Panel className="weight-card" category="body">
             <PanelHeader eyebrow={`${weightCount} measurements`} title="Weight" icon={BodyIcon} />
-            <div className="body-weight-value"><strong>{formatDecimal(data.body.weightKg)}</strong><span>kg</span></div>
+            <div className="body-weight-value"><strong>{formatDecimal(units.weight(data.body.weightKg))}</strong><span>{units.weightUnit}</span></div>
             {hasValue(data.body.weightGoalKg) && (
               <div className="weight-goal-copy">
-                <span>Goal {formatDecimal(data.body.weightGoalKg)} kg</span>
-                <strong>{formatDecimal(data.body.weightKg - data.body.weightGoalKg)} kg difference</strong>
+                <span>Goal {formatDecimal(units.weight(data.body.weightGoalKg))} {units.weightUnit}</span>
+                <strong>{formatDecimal(units.weight(data.body.weightKg) - units.weight(data.body.weightGoalKg))} {units.weightUnit} difference</strong>
               </div>
             )}
             {weightCount > 1 && (
-              <LineChart values={weightValues} labels={trendLabels(data)} xValues={trendXValues(data)} target={data.body.weightGoalKg} targetLabel="Goal" height={238} formatter={(value) => `${formatDecimal(value)} kg`} ariaLabel="Weight trend" />
+              <LineChart values={weightValues} labels={trendLabels(data)} xValues={trendXValues(data)} target={data.body.weightGoalKg} targetLabel="Goal" height={238} formatter={(value) => `${formatDecimal(units.weight(value))} ${units.weightUnit}`} ariaLabel="Weight trend" />
             )}
           </Panel>
         )}
@@ -886,7 +910,7 @@ export function BodyView({ data }: ViewProps) {
                     target={data.body.waterGoalMl}
                     max={Math.max(data.body.waterMl, data.body.waterGoalMl ?? 0) * 1.08}
                     label="Water"
-                    valueLabel={`${formatNumber(data.body.waterMl)} ml${data.body.waterGoalMl ? ` / ${formatNumber(data.body.waterGoalMl)} ml` : ''}`}
+                    valueLabel={`${formatNumber(units.volume(data.body.waterMl))} ${units.volumeUnit}${data.body.waterGoalMl ? ` / ${formatNumber(units.volume(data.body.waterGoalMl))} ${units.volumeUnit}` : ''}`}
                     color="var(--color-cyan)"
                   />
                 )}
@@ -901,7 +925,7 @@ export function BodyView({ data }: ViewProps) {
           <SectionTitle title="Body and log trends" copy="Only measurements recorded during the synced period." />
           <div className="metric-trend-grid">
             <MetricTrendPanel data={data} category="body" icon={SignalIcon} title="Body fat" values={data.trends.map((point) => point.bodyFat)} formatter={(value) => `${formatDecimal(value)}%`} />
-            <MetricTrendPanel data={data} category="body" icon={WaterIcon} title="Hydration" values={data.trends.map((point) => point.waterMl)} formatter={(value) => `${formatNumber(value)} ml`} />
+            <MetricTrendPanel data={data} category="body" icon={WaterIcon} title="Hydration" values={data.trends.map((point) => point.waterMl)} formatter={(value) => `${formatNumber(units.volume(value))} ${units.volumeUnit}`} />
             <MetricTrendPanel data={data} category="body" icon={CaloriesIcon} title="Calories consumed" values={data.trends.map((point) => point.caloriesIn)} formatter={(value) => `${formatNumber(value)} kcal`} />
           </div>
         </section>
@@ -922,6 +946,7 @@ function CoverageRow({ icon: Icon, label, items }: { icon: AppIcon; label: strin
 }
 
 export function DevicesView({ data, status }: ViewProps) {
+  const units = useUnits()
   const movement = [
     hasValue(data.activity.steps) && 'steps',
     data.activity.stepsIntraday.length > 0 && 'steps per hour',
@@ -935,7 +960,7 @@ export function DevicesView({ data, status }: ViewProps) {
     data.health.ecgClassification && 'ECG',
   ].filter((item): item is string => Boolean(item))
   const sleep = [hasSleepData(data) && 'duration and stages', hasValue(data.sleep.score) && 'score'].filter((item): item is string => Boolean(item))
-  const nightly = overnightSignals(data).map((signal) => signal.label.toLowerCase())
+  const nightly = overnightSignals(data, units).map((signal) => signal.label.toLowerCase())
   const body = [
     hasValue(data.body.weightKg) && 'weight',
     hasValue(data.body.bodyFat) && 'body fat',

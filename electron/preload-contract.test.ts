@@ -48,6 +48,10 @@ describe('preload bridge contract', () => {
       'connect',
       'disconnect',
       'sync',
+      'logEntry',
+      'listEntries',
+      'deleteEntry',
+      'updateEntry',
       'getCachedData',
       'getCachedArchive',
       'exportData',
@@ -61,6 +65,10 @@ describe('preload bridge contract', () => {
     expect(fitbit?.connect()).toMatchObject({ channel: 'fitbit:connect' })
     expect(fitbit?.disconnect()).toMatchObject({ channel: 'fitbit:disconnect' })
     expect(fitbit?.sync('2026-06-22')).toMatchObject({ channel: 'fitbit:sync', args: ['2026-06-22'] })
+    expect(fitbit?.logEntry({ kind: 'water', milliliters: 250 })).toMatchObject({ channel: 'fitbit:log-entry', args: [{ kind: 'water', milliliters: 250 }] })
+    expect(fitbit?.listEntries('2026-12-06')).toMatchObject({ channel: 'fitbit:list-entries', args: ['2026-12-06'] })
+    expect(fitbit?.deleteEntry('users/me/dataTypes/weight/dataPoints/abc', '2026-12-06')).toMatchObject({ channel: 'fitbit:delete-entry' })
+    expect(fitbit?.updateEntry('users/me/dataTypes/weight/dataPoints/abc', { kind: 'water' }, '2026-12-06')).toMatchObject({ channel: 'fitbit:update-entry' })
     expect(fitbit?.getCachedData()).toMatchObject({ channel: 'fitbit:get-cached-data' })
     expect(fitbit?.getCachedArchive()).toMatchObject({ channel: 'fitbit:get-cached-archive' })
     expect(fitbit?.exportData()).toMatchObject({ channel: 'fitbit:export-data' })
@@ -83,7 +91,7 @@ describe('preload bridge contract', () => {
     expect(handleSyncProgress).toHaveBeenCalledWith({ completed: 1, total: 2, key: 'steps' })
     unsubscribeSync()
     expect(removeListener).toHaveBeenCalledWith('fitbit:sync-progress', syncListener)
-    expect(invoke).toHaveBeenCalledTimes(9)
+    expect(invoke).toHaveBeenCalledTimes(13)
   })
 
   it('exposes the expected health assistant bridge methods and IPC channels', () => {

@@ -24,16 +24,17 @@
     "check:electron": "node --check electron/main.cjs && node --check electron/preload.cjs && node --check electron/google-health-service.cjs && node --check electron/fitbit-legacy-service.cjs && node --check electron/health-cache.cjs && node --check electron/codex-service.cjs",
     "check": "npm run typecheck && npm run check:electron && npm test && npm run build",
     "capture:ui": "electron scripts/capture-ui.cjs",
-    "dist": "npm run build && electron-builder"
+    "dist": "npm run build && electron-builder",
+    "dist:mac": "npm run build && electron-builder --mac --universal"
   },
   "dependencies": {
     "@assistant-ui/react": "0.14.23",
+    "@fontsource-variable/figtree": "5.3.1",
     "@fontsource-variable/inter": "5.2.8",
     "@fontsource-variable/jetbrains-mono": "5.2.8",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "lucide-react": "1.21.0",
-    "nucleo-ui-essential-fill-duo-18": "1.1.6",
     "radix-ui": "1.6.0",
     "react": "19.2.7",
     "react-dom": "19.2.7",
@@ -74,9 +75,22 @@
       "category": "public.app-category.healthcare-fitness",
       "hardenedRuntime": true,
       "target": [
-        "dmg",
-        "zip"
-      ]
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "gatekeeperAssess": false
     },
     "win": {
       "target": "nsis"

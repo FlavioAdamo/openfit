@@ -18,6 +18,10 @@ const SCOPES = [
   'https://www.googleapis.com/auth/googlehealth.profile.readonly',
   'https://www.googleapis.com/auth/googlehealth.settings.readonly',
   'https://www.googleapis.com/auth/googlehealth.sleep.readonly',
+  // Write scopes power the manual log (weight, water, food, workouts).
+  'https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.writeonly',
+  'https://www.googleapis.com/auth/googlehealth.nutrition.writeonly',
+  'https://www.googleapis.com/auth/googlehealth.activity_and_fitness.writeonly',
 ]
 
 let nextApiRequestAt = 0
@@ -621,6 +625,216 @@ function translateGoogleHealth(raw, selectedDate) {
   }
 }
 
+const EXERCISE_TYPES = {
+  walk: ['WALKING', 'Walk'],
+  run: ['RUNNING', 'Run'],
+  strength: ['STRENGTH_TRAINING', 'Strength training'],
+  bike: ['BIKING', 'Bike ride'],
+  swim: ['SWIMMING', 'Swim'],
+  yoga: ['YOGA', 'Yoga'],
+  hike: ['HIKING', 'Hike'],
+  other: ['OTHER', 'Workout'],
+}
+const MEAL_TYPES = new Set(['BREAKFAST', 'LUNCH', 'DINNER', 'SNACK'])
+const MAX_FUTURE_MS = 5 * 60_000
+const MAX_PAST_MS = 400 * 24 * 3_600_000
+
+function boundedNumber(value, min, max, label) {
+  const number = Number(value)
+  if (!Number.isFinite(number) || number < min || number > max) {
+    throw new Error(`${label} must be between ${min} and ${max}.`)
+  }
+  return number
+}
+
+function cleanText(value, max, label, { required = false } = {}) {
+  const text = String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (required && !text) throw new Error(`${label} is required.`)
+  if (text.length > max) throw new Error(`${label} must be ${max} characters or fewer.`)
+  return text
+}
+
+/**
+ * Turns a manual log entry from the renderer into a Google Health v4 `create` request.
+ * Pure, so the payloads can be unit-tested without network access.
+ */
+function buildLogRequest(entry, now = Date.now()) {
+  if (!entry || typeof entry !== 'object') throw new Error('Nothing to log.')
+  const startMs = Number(entry.startMs)
+  if (!Number.isFinite(startMs)) throw new Error('Choose a valid date and time.')
+  if (startMs > now + MAX_FUTURE_MS) throw new Error('The time cannot be in the future.')
+  if (startMs < now - MAX_PAST_MS) throw new Error('The time is too far in the past.')
+  const offsetSeconds = Math.round(boundedNumber(entry.utcOffsetSeconds, -14 * 3600, 14 * 3600, 'The UTC offset'))
+  const offset = `${offsetSeconds}s`
+  const at = (ms) => new Date(ms).toISOString()
+  const interval = (endMs) => ({ startTime: at(startMs), startUtcOffset: offset, endTime: at(endMs), endUtcOffset: offset })
+
+  switch (entry.kind) {
+    case 'weight': {
+      const kg = boundedNumber(entry.weightKg, 20, 500, 'Weight')
+      return {
+        dataType: 'weight',
+        body: { weight: { sampleTime: { physicalTime: at(startMs), utcOffset: offset }, weightGrams: Math.round(kg * 1000) } },
+      }
+    }
+    case 'water': {
+      const milliliters = boundedNumber(entry.milliliters, 1, 10_000, 'Water')
+      return {
+        dataType: 'hydration-log',
+        body: { hydrationLog: { amountConsumed: { milliliters: Math.round(milliliters) }, interval: interval(startMs + 60_000) } },
+      }
+    }
+    case 'food': {
+      const name = cleanText(entry.name, 80, 'Food name', { required: true })
+      const kcal = boundedNumber(entry.kcal, 0, 10_000, 'Calories')
+      const nutritionLog = { foodDisplayName: name, energy: { kcal: Math.round(kcal) }, interval: interval(startMs + 60_000) }
+      if (entry.meal !== undefined) {
+        if (!MEAL_TYPES.has(entry.meal)) throw new Error('Choose a valid meal.')
+        nutritionLog.mealType = entry.meal
+      }
+      return { dataType: 'nutrition-log', body: { nutritionLog } }
+    }
+    case 'workout': {
+      const type = EXERCISE_TYPES[entry.workout]
+      if (!type) throw new Error('Choose a valid workout type.')
+      const minutes = boundedNumber(entry.durationMinutes, 1, 1440, 'Duration')
+      const seconds = Math.round(minutes * 60)
+      const metricsSummary = {}
+      if (entry.distanceKm !== undefined && entry.distanceKm !== null) {
+        const km = boundedNumber(entry.distanceKm, 0, 1000, 'Distance')
+        if (km > 0) {
+          metricsSummary.distanceMillimeters = Math.round(km * 1_000_000)
+          metricsSummary.averagePaceSecondsPerMeter = seconds / (km * 1000)
+        }
+      }
+      if (entry.calories !== undefined && entry.calories !== null) {
+        metricsSummary.caloriesKcal = boundedNumber(entry.calories, 0, 20_000, 'Calories')
+      }
+      if (entry.averageHeartRate !== undefined && entry.averageHeartRate !== null) {
+        metricsSummary.averageHeartRateBeatsPerMinute = String(Math.round(boundedNumber(entry.averageHeartRate, 30, 250, 'Average heart rate')))
+      }
+      const custom = cleanText(entry.name, 60, 'Workout name')
+      return {
+        dataType: 'exercise',
+        body: {
+          exercise: {
+            displayName: custom || type[1],
+            exerciseType: type[0],
+            interval: interval(startMs + seconds * 1000),
+            activeDuration: `${seconds}s`,
+            metricsSummary,
+          },
+        },
+      }
+    }
+    default:
+      throw new Error('Unknown log type.')
+  }
+}
+
+async function createLogEntry(accessToken, entry, now = Date.now()) {
+  const { dataType, body } = buildLogRequest(entry, now)
+  return request(`/users/me/dataTypes/${dataType}/dataPoints`, accessToken, { method: 'POST', body })
+}
+
+const LOGGED_TYPES = ['weight', 'hydration-log', 'nutrition-log', 'exercise']
+const ENTRY_NAME = /^users\/(?:me|\d{1,30})\/dataTypes\/(weight|hydration-log|nutrition-log|exercise)\/dataPoints\/[A-Za-z0-9_-]{1,100}$/
+const WORKOUT_BY_TYPE = Object.fromEntries(Object.entries(EXERCISE_TYPES).map(([key, [type]]) => [type, key]))
+
+function parseOffsetSeconds(value) {
+  const match = /^(-?\d+)s$/.exec(String(value ?? ''))
+  return match ? Number(match[1]) : 0
+}
+
+function finiteOrUndefined(value) {
+  const number = Number(value)
+  return value === undefined || value === null || !Number.isFinite(number) ? undefined : number
+}
+
+/** Turns a Google Health data point written through the API back into the shape the log form uses. */
+function toLoggedEntry(type, point) {
+  if (!point || typeof point !== 'object') return null
+  const id = typeof point.name === 'string' && ENTRY_NAME.test(point.name) ? point.name : null
+  if (type === 'weight') {
+    const w = point.weight
+    const grams = finiteOrUndefined(w?.weightGrams)
+    const startMs = Date.parse(w?.sampleTime?.physicalTime)
+    if (grams === undefined || !Number.isFinite(startMs)) return null
+    return { id, kind: 'weight', startMs, utcOffsetSeconds: parseOffsetSeconds(w.sampleTime.utcOffset), weightKg: grams / 1000 }
+  }
+  if (type === 'hydration-log') {
+    const h = point.hydrationLog
+    const ml = finiteOrUndefined(h?.amountConsumed?.milliliters)
+    const startMs = Date.parse(h?.interval?.startTime)
+    if (ml === undefined || !Number.isFinite(startMs)) return null
+    return { id, kind: 'water', startMs, utcOffsetSeconds: parseOffsetSeconds(h.interval.startUtcOffset), milliliters: ml }
+  }
+  if (type === 'nutrition-log') {
+    const n = point.nutritionLog
+    const startMs = Date.parse(n?.interval?.startTime)
+    if (!Number.isFinite(startMs)) return null
+    return {
+      id, kind: 'food', startMs, utcOffsetSeconds: parseOffsetSeconds(n.interval.startUtcOffset),
+      name: String(n.foodDisplayName || 'Food'), kcal: finiteOrUndefined(n.energy?.kcal) ?? 0,
+      meal: MEAL_TYPES.has(n.mealType) ? n.mealType : 'SNACK',
+    }
+  }
+  if (type === 'exercise') {
+    const e = point.exercise
+    const startMs = Date.parse(e?.interval?.startTime)
+    const endMs = Date.parse(e?.interval?.endTime)
+    if (!Number.isFinite(startMs)) return null
+    const active = /^(\d+(?:\.\d+)?)s$/.exec(String(e.activeDuration ?? ''))
+    const seconds = active ? Number(active[1]) : Number.isFinite(endMs) ? (endMs - startMs) / 1000 : 60
+    const metrics = e.metricsSummary || {}
+    const workout = WORKOUT_BY_TYPE[e.exerciseType] || 'other'
+    const mm = finiteOrUndefined(metrics.distanceMillimeters)
+    return {
+      id, kind: 'workout', startMs, utcOffsetSeconds: parseOffsetSeconds(e.interval.startUtcOffset), workout,
+      name: workout === 'other' ? String(e.displayName || '') : undefined,
+      durationMinutes: Math.max(1, Math.round(seconds / 60)),
+      distanceKm: mm === undefined ? undefined : mm / 1_000_000,
+      calories: finiteOrUndefined(metrics.caloriesKcal),
+      averageHeartRate: finiteOrUndefined(metrics.averageHeartRateBeatsPerMinute),
+    }
+  }
+  return null
+}
+
+async function listLoggedEntries(accessToken, date) {
+  const end = shiftIso(date, 1)
+  const entries = []
+  for (const type of LOGGED_TYPES) {
+    const payload = await listData(accessToken, type, type === 'weight' ? 'sample' : 'interval', date, end, 'self-sources', 'reconcile')
+    for (const point of dataPoints(payload)) {
+      const entry = toLoggedEntry(type, point)
+      if (entry) entries.push(entry)
+    }
+  }
+  return entries.sort((a, b) => b.startMs - a.startMs)
+}
+
+function entryParent(name) {
+  if (typeof name !== 'string' || !ENTRY_NAME.test(name)) throw new Error('That entry cannot be changed from OpenFit.')
+  return { dataType: ENTRY_NAME.exec(name)[1], parent: name.slice(0, name.indexOf('/dataPoints/')) }
+}
+
+async function deleteLoggedEntry(accessToken, name) {
+  const { parent } = entryParent(name)
+  return request(`/${parent}/dataPoints:batchDelete`, accessToken, { method: 'POST', body: { names: [name] } })
+}
+
+async function updateLoggedEntry(accessToken, name, entry, now = Date.now()) {
+  const { dataType } = entryParent(name)
+  const built = buildLogRequest(entry, now)
+  if (built.dataType !== dataType) throw new Error('An entry cannot change type. Delete it and log a new one.')
+  return request(`/${name}`, accessToken, { method: 'PATCH', body: { name, ...built.body } })
+}
+
+function hasWriteAccess(token) {
+  return String(token?.scope || '').includes('.writeonly')
+}
+
 module.exports = {
   provider: 'google-health',
   scopes: SCOPES,
@@ -630,5 +844,10 @@ module.exports = {
   refreshAccessToken,
   revokeToken,
   syncData: syncGoogleHealthData,
-  __test: { translateGoogleHealth, dateFromCivil, durationSeconds },
+  createLogEntry,
+  listLoggedEntries,
+  deleteLoggedEntry,
+  updateLoggedEntry,
+  hasWriteAccess,
+  __test: { translateGoogleHealth, dateFromCivil, durationSeconds, buildLogRequest, toLoggedEntry },
 }
