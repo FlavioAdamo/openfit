@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { ChevronsUpDown, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react'
+import { ChevronsUpDown, LoaderCircle, PanelLeft, Plus, RefreshCw, Sparkles } from 'lucide-react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import {
@@ -10,7 +10,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { LogDialog } from '@/components/LogDialog'
 import { Input } from '@/components/ui/input'
+import { useUnits, type UnitSystem } from '@/lib/units'
 import { Label } from '@/components/ui/label'
 import {
   Sidebar,
@@ -59,16 +61,19 @@ import {
   SleepIcon,
   SparkleIcon,
   StepsIcon,
-  TodayIcon,
+  NavFitnessIcon,
+  NavHealthIcon,
+  NavSleepIcon,
+  NavTodayIcon,
 } from '@/components/icons'
 
 type NavCategory = 'summary' | 'activity' | 'heart' | 'sleep' | 'body' | 'device'
 
 const navItems: Array<{ id: PageId; label: string; copy: string; icon: AppIcon; category: NavCategory }> = [
-  { id: 'today', label: 'Today', copy: 'The day’s essential overview.', icon: TodayIcon, category: 'summary' },
-  { id: 'activity', label: 'Activity', copy: 'Goals, hourly distribution, and workouts.', icon: ActivityIcon, category: 'activity' },
-  { id: 'health', label: 'Health', copy: 'Cardiac and physiological signals over time.', icon: HeartIcon, category: 'heart' },
-  { id: 'sleep', label: 'Sleep', copy: 'Duration, quality, and composition of your latest night’s sleep.', icon: SleepIcon, category: 'sleep' },
+  { id: 'today', label: 'Today', copy: 'The day’s essential overview.', icon: NavTodayIcon, category: 'summary' },
+  { id: 'activity', label: 'Fitness', copy: 'Goals, hourly distribution, and workouts.', icon: NavFitnessIcon, category: 'activity' },
+  { id: 'health', label: 'Health', copy: 'Cardiac and physiological signals over time.', icon: NavHealthIcon, category: 'heart' },
+  { id: 'sleep', label: 'Sleep', copy: 'Duration, quality, and composition of your latest night’s sleep.', icon: NavSleepIcon, category: 'sleep' },
   { id: 'body', label: 'Body', copy: 'Weight, composition, and daily balance.', icon: BodyIcon, category: 'body' },
   { id: 'devices', label: 'Data', copy: 'Sources, coverage, and local protection.', icon: DeviceIcon, category: 'device' },
 ]
@@ -123,6 +128,7 @@ export default function App() {
   const [connecting, setConnecting] = useState(false)
   const [syncProgress, setSyncProgress] = useState<SyncProgressState | null>(null)
   const [toast, setToast] = useState<ToastState | null>(null)
+  const [logOpen, setLogOpen] = useState(false)
   const selectedDateRef = useRef(selectedDate)
   const dataDateRef = useRef(data.selectedDate)
   const syncingRef = useRef(false)
@@ -381,12 +387,7 @@ export default function App() {
       <SidebarInset className="main-area">
         <header className="topbar">
           <div className="topbar-heading">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <SidebarTrigger className="sidebar-trigger" aria-label="Toggle navigation" />
-              </TooltipTrigger>
-              <TooltipContent>Toggle navigation</TooltipContent>
-            </Tooltip>
+            <SidebarTrigger className="sidebar-trigger topbar-trigger" aria-label="Open navigation" />
             <div>
               <h1>{pageMeta.label}</h1>
               <p className="topbar-meta">
@@ -431,6 +432,9 @@ export default function App() {
                     {syncProgress?.total ? `${syncProgress.completed}/${syncProgress.total}` : 'Syncing'}
                   </span>
                 )}
+                <Button className="log-button" aria-label="Log an entry" onClick={() => setLogOpen(true)}>
+                  <Plus /><span>Log</span>
+                </Button>
                 <IconButton
                   label={syncProgress?.total ? `Syncing data ${syncProgress.completed} of ${syncProgress.total}` : syncing ? 'Starting data sync' : 'Refresh data'}
                   className="refresh-button"
@@ -488,6 +492,18 @@ export default function App() {
         onNavigate={navigateFromAssistant}
       />
 
+      <LogDialog
+        open={logOpen}
+        status={status}
+        selectedDate={selectedDate}
+        onOpenChange={setLogOpen}
+        onReauthorize={() => void connect()}
+        onLogged={(_date, summary) => {
+          setToast({ tone: 'success', message: summary })
+          void runSync(selectedDateRef.current)
+        }}
+      />
+
       <SettingsDialog
         open={settingsOpen}
         status={status}
@@ -527,7 +543,8 @@ function OpenFitSidebar({
   onNavigate: (page: PageId) => void
   onSettings: () => void
 }) {
-  const { setOpenMobile } = useSidebar()
+  const { setOpenMobile, state: sidebarState, toggleSidebar, isMobile } = useSidebar()
+  const railCollapsed = sidebarState === 'collapsed' && !isMobile
   const initials = userName
     .split(/\s+/)
     .filter(Boolean)
@@ -550,11 +567,13 @@ function OpenFitSidebar({
   return (
     <Sidebar collapsible="icon" className="pulse-sidebar">
       <SidebarHeader>
+        <div className="sidebar-header-row">
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" className="sidebar-workspace" tooltip="OpenFit" onClick={() => selectPage('today')}>
+            <SidebarMenuButton size="lg" className="sidebar-workspace" tooltip={railCollapsed ? 'Expand navigation' : 'OpenFit'} aria-label={railCollapsed ? 'Expand navigation' : 'OpenFit home'} onClick={() => (railCollapsed ? toggleSidebar() : selectPage('today'))}>
               <span className="sidebar-workspace-mark">
                 <img src="./app-icon.png" alt="" aria-hidden="true" />
+                <PanelLeft className="sidebar-workspace-toggle" aria-hidden="true" />
               </span>
               <span className="sidebar-workspace-copy">
                 <strong>OpenFit</strong>
@@ -563,6 +582,13 @@ function OpenFitSidebar({
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <SidebarTrigger className="sidebar-trigger sidebar-collapse-trigger" aria-label="Toggle navigation" />
+          </TooltipTrigger>
+          <TooltipContent side="right">Toggle navigation</TooltipContent>
+        </Tooltip>
+        </div>
       </SidebarHeader>
 
       <SidebarContent>
@@ -606,12 +632,6 @@ function OpenFitSidebar({
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               )}
-              <SidebarMenuItem>
-                <SidebarMenuButton tooltip="Settings" onClick={openSettings}>
-                  <SettingsIcon />
-                  <span>Settings</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
@@ -620,7 +640,7 @@ function OpenFitSidebar({
       <SidebarFooter>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" className="sidebar-user" tooltip={userName} onClick={openSettings}>
+            <SidebarMenuButton size="lg" className="sidebar-user" tooltip={`${userName} (Settings)`} aria-label="Open settings" onClick={openSettings}>
               <Avatar className="sidebar-user-avatar">
                 {userAvatar && <AvatarImage src={userAvatar} alt="" />}
                 <AvatarFallback>{initials}</AvatarFallback>
@@ -663,6 +683,7 @@ function SettingsDialog({
   const [redirectUri, setRedirectUri] = useState(status.redirectUri)
   const [provider, setProvider] = useState<HealthProvider>(status.provider)
   const [editing, setEditing] = useState(!status.configured)
+  const { system: unitSystem, setSystem: setUnitSystem } = useUnits()
 
   useEffect(() => {
     if (!open) return
@@ -709,6 +730,22 @@ function SettingsDialog({
           <DialogDescription>Your credentials and data remain encrypted on this computer.</DialogDescription>
         </DialogHeader>
 
+        <div className="units-setting">
+          <div>
+            <strong id="units-label">Units</strong>
+            <small>Distance, weight and temperature</small>
+          </div>
+          <div className="units-picker" role="radiogroup" aria-labelledby="units-label">
+            {([['metric', 'Metric', 'km · kg · °C'], ['imperial', 'Imperial', 'mi · lb · °F']] as Array<[UnitSystem, string, string]>).map(([value, label, detail]) => (
+              <label key={value} className={cn(unitSystem === value && 'active')}>
+                <input className="sr-only" type="radio" name="unit-system" value={value} checked={unitSystem === value} onChange={() => setUnitSystem(value)} />
+                <span>{label}</span><small>{detail}</small>
+              </label>
+            ))}
+          </div>
+        </div>
+
+        <h3 className="settings-section">Connection</h3>
         {status.connected && !editing ? (
           <div className="connected-state">
             <div className="connection-check"><CheckIcon /></div>
@@ -750,7 +787,7 @@ function SettingsDialog({
             </div>
 
             <button type="button" className="portal-link" onClick={openDeveloperPortal}>Open developer console <ExternalIcon /></button>
-            <div className="scope-note"><ShieldIcon /><p>Read-only permissions for activity, heart, sleep, and authorized measurements.</p></div>
+            <div className="scope-note"><ShieldIcon /><p>Reads activity, heart, sleep, and measurements. Write access is used only when you log an entry.</p></div>
 
             <DialogFooter className="settings-footer">
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>

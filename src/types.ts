@@ -218,6 +218,8 @@ export interface FitbitAuthStatus {
   storageEncrypted: boolean
   lastSyncAt: string | null
   provider: HealthProvider
+  /** True once the saved sign-in includes the write permissions needed for logging. */
+  writeAccess?: boolean
 }
 
 export interface FitbitConfigInput {
@@ -227,12 +229,32 @@ export interface FitbitConfigInput {
   redirectUri: string
 }
 
+export type WorkoutKind = 'walk' | 'run' | 'strength' | 'bike' | 'swim' | 'yoga' | 'hike' | 'other'
+export type MealKind = 'BREAKFAST' | 'LUNCH' | 'DINNER' | 'SNACK'
+
+interface LogEntryBase {
+  startMs: number
+  utcOffsetSeconds: number
+}
+
+export type LogEntry =
+  | (LogEntryBase & { kind: 'weight'; weightKg: number })
+  | (LogEntryBase & { kind: 'water'; milliliters: number })
+  | (LogEntryBase & { kind: 'food'; name: string; kcal: number; meal: MealKind })
+  | (LogEntryBase & { kind: 'workout'; workout: WorkoutKind; name?: string; durationMinutes: number; distanceKm?: number; calories?: number; averageHeartRate?: number })
+
+export type LoggedEntry = LogEntry & { id: string | null }
+
 export interface FitbitBridge {
   getStatus: () => Promise<FitbitAuthStatus>
   saveConfig: (config: FitbitConfigInput) => Promise<FitbitAuthStatus>
   connect: () => Promise<{ ok: boolean; message?: string }>
   disconnect: () => Promise<FitbitAuthStatus>
   sync: (date: string) => Promise<RawFitbitPayload>
+  logEntry: (entry: LogEntry) => Promise<{ ok: boolean; date: string }>
+  listEntries: (date: string) => Promise<LoggedEntry[]>
+  deleteEntry: (id: string, date: string) => Promise<{ ok: boolean }>
+  updateEntry: (id: string, entry: LogEntry, date: string) => Promise<{ ok: boolean }>
   getCachedData: () => Promise<RawFitbitPayload | null>
   getCachedArchive: () => Promise<RawHealthArchive>
   exportData: () => Promise<{ canceled: boolean; path?: string }>
@@ -246,8 +268,12 @@ export interface HealthAssistantStatus {
   connected: boolean
   authenticated: boolean
   version: string | null
+  provider?: AssistantProvider
+  providers?: Record<AssistantProvider, boolean>
   error?: string
 }
+
+export type AssistantProvider = 'codex' | 'claude'
 
 export type HealthAssistantEvent =
   | { requestId: string; type: 'delta'; delta: string }
@@ -264,5 +290,6 @@ export interface HealthAssistantBridge {
   }) => Promise<{ requestId: string }>
   cancel: (requestId: string) => Promise<void>
   reset: () => Promise<void>
+  setProvider: (provider: AssistantProvider) => Promise<{ provider: AssistantProvider }>
   onEvent: (callback: (event: HealthAssistantEvent) => void) => () => void
 }

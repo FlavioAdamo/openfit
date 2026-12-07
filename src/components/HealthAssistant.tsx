@@ -21,6 +21,7 @@ import {
 } from '@/lib/health-assistant'
 import type {
   DashboardData,
+  AssistantProvider,
   HealthAssistantEvent,
   HealthAssistantStatus,
   PageId,
@@ -50,11 +51,14 @@ function archiveData(archive: RawHealthArchive | null | undefined) {
     .sort((left, right) => left.selectedDate.localeCompare(right.selectedDate))
 }
 
+const PROVIDER_NAMES: Record<AssistantProvider, string> = { codex: 'Codex', claude: 'Claude Code' }
+
 function statusLabel(status: HealthAssistantStatus, hasBridge: boolean) {
   if (!hasBridge) return 'Desktop only'
-  if (!status.available) return 'Codex not found'
-  if (!status.authenticated) return 'Sign in to Codex'
-  return status.connected ? 'Codex connected' : 'Codex ready'
+  const name = PROVIDER_NAMES[status.provider ?? 'codex']
+  if (!status.available) return `${name} not found`
+  if (!status.authenticated) return `Sign in to ${name}`
+  return status.connected ? `${name} connected` : `${name} ready`
 }
 
 function createQueue() {
@@ -111,7 +115,7 @@ export function HealthAssistant({
     } catch (error) {
       setStatus({
         ...unavailableStatus,
-        error: error instanceof Error ? error.message : 'Codex is unavailable.',
+        error: error instanceof Error ? error.message : 'The assistant is unavailable.',
       })
     }
   }, [])
@@ -177,7 +181,7 @@ export function HealthAssistant({
         const navigation = parseAssistantNavigation(fullText)
         const finalText = stripAssistantNavigation(fullText)
         if (navigation) navigateRef.current(navigation)
-        if (!finalText) throw new Error('Codex completed the turn without a response.')
+        if (!finalText) throw new Error('The assistant completed the turn without a response.')
         if (finalText !== lastVisibleText) {
           yield { content: [{ type: 'text', text: finalText }] }
         }
@@ -208,7 +212,7 @@ export function HealthAssistant({
           onClose={() => onOpenChange(false)}
           onStatusRefresh={refreshStatus}
         />
-        <AssistantThread ready={ready} />
+        <AssistantThread ready={ready} providerName={PROVIDER_NAMES[status.provider ?? 'codex']} />
       </aside>
       {open && <button className="assistant-scrim" aria-label="Close health assistant" onClick={() => onOpenChange(false)} />}
     </AssistantRuntimeProvider>
@@ -228,6 +232,14 @@ function AssistantHeader({
 }) {
   const runtime = useAssistantRuntime()
 
+  const chooseProvider = async (provider: AssistantProvider) => {
+    if (provider === status.provider || !window.healthAssistant) return
+    runtime.thread.cancelRun()
+    runtime.thread.reset()
+    await window.healthAssistant.setProvider(provider)
+    await onStatusRefresh()
+  }
+
   const newConversation = async () => {
     runtime.thread.cancelRun()
     runtime.thread.reset()
@@ -236,6 +248,7 @@ function AssistantHeader({
   }
 
   return (
+    <>
     <header className="assistant-header">
       <div className="assistant-title">
         <span className="assistant-mark"><Sparkles aria-hidden="true" /></span>
@@ -253,10 +266,26 @@ function AssistantHeader({
         </button>
       </div>
     </header>
+    <div className="assistant-provider" role="radiogroup" aria-label="Assistant provider">
+      {(['codex', 'claude'] as const).map((provider) => (
+        <button
+          key={provider}
+          type="button"
+          role="radio"
+          aria-checked={(status.provider ?? 'codex') === provider}
+          className={(status.provider ?? 'codex') === provider ? 'is-active' : ''}
+          title={status.providers && !status.providers[provider] ? `${PROVIDER_NAMES[provider]} was not found on this Mac` : PROVIDER_NAMES[provider]}
+          onClick={() => void chooseProvider(provider)}
+        >
+          {PROVIDER_NAMES[provider]}
+        </button>
+      ))}
+    </div>
+    </>
   )
 }
 
-function AssistantThread({ ready }: { ready: boolean }) {
+function AssistantThread({ ready, providerName }: { ready: boolean; providerName: string }) {
   return (
     <ThreadPrimitive.Root className="assistant-thread">
       <ThreadPrimitive.Viewport className="assistant-viewport">
@@ -287,7 +316,7 @@ function AssistantThread({ ready }: { ready: boolean }) {
               className="assistant-composer-input"
               rows={1}
               disabled={!ready}
-              placeholder={ready ? 'Ask about your health…' : 'Connect Codex Desktop to chat'}
+              placeholder={ready ? 'Ask about your health…' : `Set up ${providerName} to chat`}
               aria-label="Message health assistant"
             />
             <AuiIf condition={(state) => !state.thread.isRunning}>

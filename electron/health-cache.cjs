@@ -43,4 +43,11 @@ function storeDay(value, payload) {
   }
 }
 
-module.exports = { CACHE_VERSION, normalizeArchive, cachedDay, latestDay, storeDay }
+function dropDay(value, date) {
+  const archive = normalizeArchive(value)
+  const days = { ...archive.days }
+  delete days[date]
+  return { ...archive, days }
+}
+
+module.exports = { CACHE_VERSION, normalizeArchive, cachedDay, latestDay, storeDay, dropDay }

@@ -11,6 +11,7 @@ const googleHealth = require('./google-health-service.cjs')
 const fitbitLegacy = require('./fitbit-legacy-service.cjs')
 const healthCache = require('./health-cache.cjs')
 const { createCodexService, resolveCodexBinary } = require('./codex-service.cjs')
+const { createClaudeService } = require('./claude-service.cjs')
 
 app.commandLine.appendSwitch('lang', 'en-US')
 
@@ -33,6 +34,44 @@ let credentialFile = null
 let cacheFile = null
 let syncInFlight = null
 let codexService = null
+let claudeService = null
+let assistantSettingsFile = null
+let assistantProvider = null
+const ASSISTANT_PROVIDERS = ['codex', 'claude']
+
+function readAssistantProvider() {
+  try {
+    const stored = JSON.parse(fs.readFileSync(assistantSettingsFile, 'utf8'))
+    if (ASSISTANT_PROVIDERS.includes(stored?.provider)) return stored.provider
+  } catch { /* first run */ }
+  return null
+}
+
+function writeAssistantProvider(provider) {
+  try {
+    fs.writeFileSync(assistantSettingsFile, JSON.stringify({ provider }), { mode: 0o600 })
+  } catch { /* preference is optional */ }
+}
+
+function assistantAvailability() {
+  const codexStatus = codexService?.getStatus() || {}
+  return {
+    codex: codexStatus.available ?? Boolean(resolveCodexBinary()),
+    claude: Boolean(claudeService?.getStatus().available),
+  }
+}
+
+function activeAssistantService() {
+  return assistantProvider === 'claude' ? claudeService : codexService
+}
+
+function currentAssistantProvider() {
+  if (assistantProvider) return assistantProvider
+  const stored = readAssistantProvider()
+  if (stored) return (assistantProvider = stored)
+  const available = assistantAvailability()
+  return (assistantProvider = !available.codex && available.claude ? 'claude' : 'codex')
+}
 let assistantRequestId = null
 
 function atomicWrite(file, content) {
@@ -109,6 +148,7 @@ function publicStatus() {
     storageEncrypted: storageEncryptionAvailable(),
     lastSyncAt: credentials.lastSyncAt || null,
     provider,
+    writeAccess: Boolean(PROVIDERS[provider]?.hasWriteAccess?.(credentials.token)),
   }
 }
 
@@ -175,10 +215,10 @@ async function startOAuthFlow() {
       const code = incoming.searchParams.get('code')
       const oauthError = incoming.searchParams.get('error')
       if (returnedState !== state) {
+        // A tab from an earlier attempt (before a restart or a second click) can reach this
+        // server. Reject it, but keep the current attempt alive instead of cancelling it.
         response.writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
-        response.end(oauthPage(false, 'The request security check is invalid.'))
-        mainWindow?.webContents.send('fitbit:auth-complete', { ok: false, error: 'Invalid OAuth state.' })
-        closeOAuthServer()
+        response.end(oauthPage(false, 'This sign-in page is from an earlier attempt. Close it and use the newest Google tab, or start again from OpenFit.'))
         return
       }
       if (oauthError || !code) {
@@ -311,12 +351,12 @@ function sendAssistantEvent(event) {
 }
 
 function assistantErrorMessage(error) {
-  const message = error instanceof Error ? error.message : 'Codex is unavailable right now.'
+  const message = error instanceof Error ? error.message : 'The assistant is unavailable right now.'
   return String(message)
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 600) || 'Codex is unavailable right now.'
+    .slice(0, 600) || 'The assistant is unavailable right now.'
 }
 
 function validAssistantRequestId(value) {
@@ -336,7 +376,7 @@ function localIsoDate(now = new Date()) {
 }
 
 function createWindow() {
-  nativeTheme.themeSource = 'dark'
+  nativeTheme.themeSource = 'system'
   const devUrl = developmentUrl()
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -345,7 +385,7 @@ function createWindow() {
     minHeight: 680,
     icon: APP_ICON_PATH,
     show: false,
-    backgroundColor: '#101112',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#111318' : '#f1f3f8',
     title: 'OpenFit',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: { x: 14, y: 15 },
@@ -418,6 +458,77 @@ function registerIpc() {
       syncInFlight = null
     }
   })
+  async function writeSession() {
+    let credentials = await validAccessToken(getCredentials())
+    const service = providerFor(credentials)
+    if (typeof service.createLogEntry !== 'function') throw new Error('Logging needs the Google Health connection.')
+    if (!service.hasWriteAccess(credentials.token)) {
+      throw new Error('OpenFit needs permission to write. Open Settings, choose Reauthorize, and approve the new permissions.')
+    }
+    return { service, accessToken: credentials.token.access_token }
+  }
+  function forgetDay(date) {
+    writeSecure(cacheFile, healthCache.dropDay(readSecure(cacheFile, null), date))
+  }
+  function permissionAware(error) {
+    if (error?.status === 403) {
+      return new Error('Google Health refused the change. Open Settings, choose Reauthorize, and approve the new permissions.')
+    }
+    return error
+  }
+  trustedHandle('fitbit:list-entries', async (date) => {
+    if (!validSyncDate(String(date))) throw new Error('Invalid date.')
+    const { service, accessToken } = await writeSession()
+    try {
+      return await service.listLoggedEntries(accessToken, String(date))
+    } catch (error) {
+      throw permissionAware(error)
+    }
+  })
+  trustedHandle('fitbit:delete-entry', async (name, date) => {
+    if (!validSyncDate(String(date))) throw new Error('Invalid date.')
+    const { service, accessToken } = await writeSession()
+    try {
+      await service.deleteLoggedEntry(accessToken, String(name))
+    } catch (error) {
+      throw permissionAware(error)
+    }
+    forgetDay(String(date))
+    return { ok: true }
+  })
+  trustedHandle('fitbit:update-entry', async (name, entry, date) => {
+    if (!validSyncDate(String(date))) throw new Error('Invalid date.')
+    const { service, accessToken } = await writeSession()
+    try {
+      await service.updateLoggedEntry(accessToken, String(name), entry)
+    } catch (error) {
+      throw permissionAware(error)
+    }
+    forgetDay(String(date))
+    forgetDay(new Date(Number(entry.startMs) + Number(entry.utcOffsetSeconds) * 1000).toISOString().slice(0, 10))
+    return { ok: true }
+  })
+  trustedHandle('fitbit:log-entry', async (entry) => {
+    let credentials = getCredentials()
+    credentials = await validAccessToken(credentials)
+    const service = providerFor(credentials)
+    if (typeof service.createLogEntry !== 'function') throw new Error('Logging needs the Google Health connection.')
+    if (!service.hasWriteAccess(credentials.token)) {
+      throw new Error('OpenFit needs permission to write. Open Settings, choose Reauthorize, and approve the new permissions.')
+    }
+    try {
+      await service.createLogEntry(credentials.token.access_token, entry)
+    } catch (error) {
+      if (error?.status === 403) {
+        throw new Error('Google Health refused the write. Open Settings, choose Reauthorize, and approve the new permissions.')
+      }
+      throw error
+    }
+    // Forget the cached day so the next sync reads the new entry from Google.
+    const date = new Date(Number(entry.startMs) + Number(entry.utcOffsetSeconds) * 1000).toISOString().slice(0, 10)
+    writeSecure(cacheFile, healthCache.dropDay(readSecure(cacheFile, null), date))
+    return { ok: true, date }
+  })
   trustedHandle('fitbit:export-data', async () => {
     const cached = healthCache.normalizeArchive(readSecure(cacheFile, null))
     if (!Object.keys(cached.days).length) throw new Error('There is no real data to export yet.')
@@ -436,19 +547,33 @@ function registerIpc() {
     return shell.openExternal(url.toString())
   })
   trustedHandle('assistant:get-status', () => {
-    const status = codexService?.getStatus() || {}
-    const available = status.available ?? Boolean(resolveCodexBinary())
+    const provider = currentAssistantProvider()
+    const providers = assistantAvailability()
+    const status = activeAssistantService()?.getStatus() || {}
+    const available = providers[provider]
     const unauthorized = /unauthorized|not logged|sign in|authentication/i.test(String(status.lastError || ''))
     return {
       available,
       connected: Boolean(status.connected),
       authenticated: Boolean(available && !unauthorized),
       version: null,
+      provider,
+      providers,
       ...(status.lastError ? { error: status.lastError } : {}),
     }
   })
+  trustedHandle('assistant:set-provider', async (value) => {
+    if (!ASSISTANT_PROVIDERS.includes(value)) throw new Error('Unknown assistant provider.')
+    if (value === currentAssistantProvider()) return { provider: value }
+    assistantRequestId = null
+    await activeAssistantService()?.reset()
+    assistantProvider = value
+    writeAssistantProvider(value)
+    return { provider: value }
+  })
   trustedHandle('assistant:start-turn', (input) => {
-    if (!codexService) throw new Error('The Codex bridge is not ready.')
+    const service = activeAssistantService()
+    if (!service) throw new Error('The assistant is not ready.')
     if (!input || !validAssistantRequestId(input.requestId)) throw new Error('Invalid assistant request.')
     const requestId = input.requestId
     if (assistantRequestId && assistantRequestId !== requestId) throw new Error('Wait for the current assistant response to finish.')
@@ -458,7 +583,7 @@ function registerIpc() {
     if (!healthContext || healthContext.length > 500_000) throw new Error('The health context is empty or too large.')
 
     assistantRequestId = requestId
-    void codexService.startTurn({
+    void service.startTurn({
       text: message,
       healthContext,
       onDelta: (delta) => {
@@ -471,7 +596,7 @@ function registerIpc() {
     }).catch((error) => {
       if (assistantRequestId !== requestId) return
       assistantRequestId = null
-      if (error?.name === 'AbortError' || error?.code === 'CODEX_TURN_CANCELLED') {
+      if (error?.name === 'AbortError' || error?.code === 'CODEX_TURN_CANCELLED' || error?.code === 'CLAUDE_TURN_CANCELLED') {
         sendAssistantEvent({ requestId, type: 'cancelled' })
       } else {
         sendAssistantEvent({ requestId, type: 'error', message: assistantErrorMessage(error) })
@@ -481,11 +606,11 @@ function registerIpc() {
   })
   trustedHandle('assistant:cancel', async (requestId) => {
     if (!validAssistantRequestId(requestId) || assistantRequestId !== requestId) return
-    await codexService?.cancelTurn()
+    await activeAssistantService()?.cancelTurn()
   })
   trustedHandle('assistant:reset', async () => {
     assistantRequestId = null
-    await codexService?.reset()
+    await activeAssistantService()?.reset()
   })
 }
 
@@ -496,7 +621,9 @@ app.whenReady().then(() => {
   app.setPath('userData', userData)
   credentialFile = path.join(userData, 'credentials.secure.json')
   cacheFile = path.join(userData, 'health-cache.secure.json')
+  assistantSettingsFile = path.join(userData, 'assistant-settings.json')
   codexService = createCodexService({ cwd: userData, clientVersion: app.getVersion() })
+  claudeService = createClaudeService({ cwd: userData })
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
   if (!developmentUrl()) {
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
@@ -524,4 +651,5 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   closeOAuthServer()
   void codexService?.dispose()
+  void claudeService?.dispose()
 })
