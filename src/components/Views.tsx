@@ -978,7 +978,7 @@ export function DevicesView({ data, status }: ViewProps) {
         <div className="data-source-column">
           <Panel className="device-card" category="device">
             <div className="device-visual device-product-visual">
-              <img src="/fitbit-air.png" alt="Google Fitbit Air in Obsidian" />
+              <img src="./fitbit-air.png" alt="Google Fitbit Air in Obsidian" />
             </div>
             <div className="device-copy">
               <Badge variant="secondary" className={`connection-badge ${isConnected ? 'is-connected' : ''}`}><span className={`status-dot ${isConnected ? 'online' : ''}`} /> {isConnected ? 'Connected' : 'Not connected'}</Badge>

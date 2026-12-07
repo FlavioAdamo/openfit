@@ -268,8 +268,12 @@ export interface HealthAssistantStatus {
   connected: boolean
   authenticated: boolean
   version: string | null
+  provider?: AssistantProvider
+  providers?: Record<AssistantProvider, boolean>
   error?: string
 }
+
+export type AssistantProvider = 'codex' | 'claude'
 
 export type HealthAssistantEvent =
   | { requestId: string; type: 'delta'; delta: string }
@@ -286,5 +290,6 @@ export interface HealthAssistantBridge {
   }) => Promise<{ requestId: string }>
   cancel: (requestId: string) => Promise<void>
   reset: () => Promise<void>
+  setProvider: (provider: AssistantProvider) => Promise<{ provider: AssistantProvider }>
   onEvent: (callback: (event: HealthAssistantEvent) => void) => () => void
 }

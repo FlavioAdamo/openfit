@@ -35,7 +35,7 @@ Requirements:
 
 - Node.js 22 or later;
 - npm 10 or later;
-- Codex Desktop and a signed-in Codex account, only if you want to use the health assistant. OpenFit reuses the local login and does not require an API key.
+- Codex Desktop with a signed-in Codex account, or the Claude Code CLI signed in (run `claude` once in Terminal), only if you want to use the health assistant. OpenFit reuses the local login and does not require an API key. Pick the provider at the top of the assistant panel.
 
 ```bash
 npm install
@@ -182,6 +182,7 @@ electron/
   main.cjs                    Electron shell, OAuth loopback, IPC, encrypted storage
   preload.cjs                 Minimal typed IPC bridge
   codex-service.cjs           Read-only Codex app-server JSONL client
+  claude-service.cjs          Read-only Claude Code CLI client (print mode, no tools)
   google-health-service.cjs   Google Health API v4 provider
   fitbit-legacy-service.cjs   Legacy Fitbit Web API provider with PKCE
 src/
@@ -214,6 +215,8 @@ See [Architecture](docs/ARCHITECTURE.md) for security boundaries and design deci
 The chat button in the top bar opens a right-side panel built with assistant-ui primitives. Its bridge uses `codex app-server`, the same local interface used by Codex clients, with a read-only sandbox, approvals disabled, and tool calls denied by default.
 
 When you send a message, OpenFit creates a compact context containing normalized metrics, available dates, and details for the selected day. It does not include OAuth credentials or encrypted files. This context is sent to Codex/OpenAI only after you use the chat. Codex may navigate to an OpenFit view or date, but it cannot modify health data.
+
+The Claude Code option runs `claude -p` once per turn with all tools and MCP servers disabled and no session saved to disk, so health data is not stored in Claude Code's history; the conversation is kept in memory and replayed each turn. Set `OPENFIT_CLAUDE_MODEL` to choose a model, and `CLAUDE_BINARY` if `claude` is installed somewhere unusual. This context is sent to Anthropic only after you use the chat with Claude Code selected.
 
 No Codex model name is hard-coded in this repository. The app-server selects its configured default model unless a model is supplied programmatically through the service options.
 

@@ -31,5 +31,6 @@ contextBridge.exposeInMainWorld('healthAssistant', Object.freeze({
   startTurn: (input) => ipcRenderer.invoke('assistant:start-turn', input),
   cancel: (requestId) => ipcRenderer.invoke('assistant:cancel', requestId),
   reset: () => ipcRenderer.invoke('assistant:reset'),
+  setProvider: (provider) => ipcRenderer.invoke('assistant:set-provider', provider),
   onEvent: (callback) => subscribe('assistant:event', callback),
 }))

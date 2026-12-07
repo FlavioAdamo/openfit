@@ -11,6 +11,7 @@ const googleHealth = require('./google-health-service.cjs')
 const fitbitLegacy = require('./fitbit-legacy-service.cjs')
 const healthCache = require('./health-cache.cjs')
 const { createCodexService, resolveCodexBinary } = require('./codex-service.cjs')
+const { createClaudeService } = require('./claude-service.cjs')
 
 app.commandLine.appendSwitch('lang', 'en-US')
 
@@ -33,6 +34,44 @@ let credentialFile = null
 let cacheFile = null
 let syncInFlight = null
 let codexService = null
+let claudeService = null
+let assistantSettingsFile = null
+let assistantProvider = null
+const ASSISTANT_PROVIDERS = ['codex', 'claude']
+
+function readAssistantProvider() {
+  try {
+    const stored = JSON.parse(fs.readFileSync(assistantSettingsFile, 'utf8'))
+    if (ASSISTANT_PROVIDERS.includes(stored?.provider)) return stored.provider
+  } catch { /* first run */ }
+  return null
+}
+
+function writeAssistantProvider(provider) {
+  try {
+    fs.writeFileSync(assistantSettingsFile, JSON.stringify({ provider }), { mode: 0o600 })
+  } catch { /* preference is optional */ }
+}
+
+function assistantAvailability() {
+  const codexStatus = codexService?.getStatus() || {}
+  return {
+    codex: codexStatus.available ?? Boolean(resolveCodexBinary()),
+    claude: Boolean(claudeService?.getStatus().available),
+  }
+}
+
+function activeAssistantService() {
+  return assistantProvider === 'claude' ? claudeService : codexService
+}
+
+function currentAssistantProvider() {
+  if (assistantProvider) return assistantProvider
+  const stored = readAssistantProvider()
+  if (stored) return (assistantProvider = stored)
+  const available = assistantAvailability()
+  return (assistantProvider = !available.codex && available.claude ? 'claude' : 'codex')
+}
 let assistantRequestId = null
 
 function atomicWrite(file, content) {
@@ -312,12 +351,12 @@ function sendAssistantEvent(event) {
 }
 
 function assistantErrorMessage(error) {
-  const message = error instanceof Error ? error.message : 'Codex is unavailable right now.'
+  const message = error instanceof Error ? error.message : 'The assistant is unavailable right now.'
   return String(message)
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 600) || 'Codex is unavailable right now.'
+    .slice(0, 600) || 'The assistant is unavailable right now.'
 }
 
 function validAssistantRequestId(value) {
@@ -508,19 +547,33 @@ function registerIpc() {
     return shell.openExternal(url.toString())
   })
   trustedHandle('assistant:get-status', () => {
-    const status = codexService?.getStatus() || {}
-    const available = status.available ?? Boolean(resolveCodexBinary())
+    const provider = currentAssistantProvider()
+    const providers = assistantAvailability()
+    const status = activeAssistantService()?.getStatus() || {}
+    const available = providers[provider]
     const unauthorized = /unauthorized|not logged|sign in|authentication/i.test(String(status.lastError || ''))
     return {
       available,
       connected: Boolean(status.connected),
       authenticated: Boolean(available && !unauthorized),
       version: null,
+      provider,
+      providers,
       ...(status.lastError ? { error: status.lastError } : {}),
     }
   })
+  trustedHandle('assistant:set-provider', async (value) => {
+    if (!ASSISTANT_PROVIDERS.includes(value)) throw new Error('Unknown assistant provider.')
+    if (value === currentAssistantProvider()) return { provider: value }
+    assistantRequestId = null
+    await activeAssistantService()?.reset()
+    assistantProvider = value
+    writeAssistantProvider(value)
+    return { provider: value }
+  })
   trustedHandle('assistant:start-turn', (input) => {
-    if (!codexService) throw new Error('The Codex bridge is not ready.')
+    const service = activeAssistantService()
+    if (!service) throw new Error('The assistant is not ready.')
     if (!input || !validAssistantRequestId(input.requestId)) throw new Error('Invalid assistant request.')
     const requestId = input.requestId
     if (assistantRequestId && assistantRequestId !== requestId) throw new Error('Wait for the current assistant response to finish.')
@@ -530,7 +583,7 @@ function registerIpc() {
     if (!healthContext || healthContext.length > 500_000) throw new Error('The health context is empty or too large.')
 
     assistantRequestId = requestId
-    void codexService.startTurn({
+    void service.startTurn({
       text: message,
       healthContext,
       onDelta: (delta) => {
@@ -543,7 +596,7 @@ function registerIpc() {
     }).catch((error) => {
       if (assistantRequestId !== requestId) return
       assistantRequestId = null
-      if (error?.name === 'AbortError' || error?.code === 'CODEX_TURN_CANCELLED') {
+      if (error?.name === 'AbortError' || error?.code === 'CODEX_TURN_CANCELLED' || error?.code === 'CLAUDE_TURN_CANCELLED') {
         sendAssistantEvent({ requestId, type: 'cancelled' })
       } else {
         sendAssistantEvent({ requestId, type: 'error', message: assistantErrorMessage(error) })
@@ -553,11 +606,11 @@ function registerIpc() {
   })
   trustedHandle('assistant:cancel', async (requestId) => {
     if (!validAssistantRequestId(requestId) || assistantRequestId !== requestId) return
-    await codexService?.cancelTurn()
+    await activeAssistantService()?.cancelTurn()
   })
   trustedHandle('assistant:reset', async () => {
     assistantRequestId = null
-    await codexService?.reset()
+    await activeAssistantService()?.reset()
   })
 }
 
@@ -568,7 +621,9 @@ app.whenReady().then(() => {
   app.setPath('userData', userData)
   credentialFile = path.join(userData, 'credentials.secure.json')
   cacheFile = path.join(userData, 'health-cache.secure.json')
+  assistantSettingsFile = path.join(userData, 'assistant-settings.json')
   codexService = createCodexService({ cwd: userData, clientVersion: app.getVersion() })
+  claudeService = createClaudeService({ cwd: userData })
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
   if (!developmentUrl()) {
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
@@ -596,4 +651,5 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   closeOAuthServer()
   void codexService?.dispose()
+  void claudeService?.dispose()
 })

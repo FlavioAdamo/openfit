@@ -650,3 +650,8 @@ input:focus-visible,
 [data-slot="sidebar"][data-state="collapsed"] .pulse-sidebar [data-sidebar="menu-button"] > span:not(.sidebar-workspace-mark):not([data-slot="avatar"]) { display: none !important; }
 .pulse-sidebar .sidebar-workspace { overflow: visible !important; }
 [data-slot="sidebar"][data-state="collapsed"] .pulse-sidebar .sidebar-workspace { min-width: 44px; min-height: 44px; }
+
+/* Assistant provider picker */
+.assistant-provider { display: inline-flex; gap: 2px; padding: 3px; margin: 10px 14px 0; border-radius: 999px; background: var(--secondary); width: calc(100% - 28px); flex: 0 0 auto; }
+.assistant-provider button { flex: 1; border: 0; border-radius: 999px; padding: 7px 10px; background: transparent; color: var(--muted-foreground); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.assistant-provider button.is-active { background: var(--card); color: var(--foreground); box-shadow: 0 1px 2px rgb(0 0 0 / .12); }
