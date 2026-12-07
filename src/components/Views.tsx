@@ -46,6 +46,7 @@ import {
 import { availableMetricCount, hasActivityData, hasBodyData, hasHealthData, hasSleepData } from '@/lib/data-availability'
 import { analyzeHome } from '@/lib/home-analysis'
 import type { BaselineComparison } from '@/lib/home-analysis'
+import { resolveSleepScore } from '@/lib/sleep-score'
 
 interface ViewProps {
   data: DashboardData
@@ -400,6 +401,7 @@ export function TodayView({ data, navigate }: ViewProps) {
   const activityNote = analysis.stepsGoalProgress === null
     ? baselineNote(analysis.steps, 'steps')
     : `${Math.round(analysis.stepsGoalProgress * 100)}% of goal`
+  const todaySleepScore = resolveSleepScore(data.sleep)
   const sleepPrimaryValue = hasValue(data.sleep.totalMinutes)
     ? compactMinutes(data.sleep.totalMinutes)
     : hasValue(data.sleep.score)
@@ -483,7 +485,7 @@ export function TodayView({ data, navigate }: ViewProps) {
                           : <strong>{sleepPrimaryValue}</strong>}
                         <small>{sleepGoalNote}</small>
                       </div>
-                      {(hasValue(data.sleep.score) || hasValue(data.sleep.efficiency)) && <RadialProgress value={data.sleep.score ?? data.sleep.efficiency} color="var(--category-sleep)" label={hasValue(data.sleep.score) ? sleepScoreCategory(data.sleep.score) : 'efficiency'} valueLabel={formatNumber(data.sleep.score ?? data.sleep.efficiency)} size={88} />}
+                      {todaySleepScore ? <RadialProgress value={todaySleepScore.value} color="var(--category-sleep)" label={todaySleepScore.estimated ? 'est. score' : sleepScoreCategory(todaySleepScore.value)} valueLabel={formatNumber(todaySleepScore.value)} size={88} /> : hasValue(data.sleep.efficiency) && <RadialProgress value={data.sleep.efficiency} color="var(--category-sleep)" label="efficiency" valueLabel={formatNumber(data.sleep.efficiency)} size={88} />}
                     </div>
                     {data.sleep.stages.some((stage) => stage.minutes > 0) && <SleepStageBar stages={data.sleep.stages} compact showLegend={false} />}
                   </Panel>
@@ -756,6 +758,7 @@ export function HealthView({ data }: ViewProps) {
 }
 
 export function SleepView({ data }: ViewProps) {
+  const sleepScore = resolveSleepScore(data.sleep)
   const sleepValues = data.trends.map((point) => point.sleepMinutes)
   const sleepCount = sleepValues.filter(hasValue).length
   const efficiencyValues = data.trends.map((point) => point.sleepEfficiency)
@@ -775,7 +778,17 @@ export function SleepView({ data }: ViewProps) {
                 <strong>{compactMinutes(data.sleep.totalMinutes)}</strong>
                 <small>{formatTime(data.sleep.startTime)} – {formatTime(data.sleep.endTime)}</small>
               </div>
-              {hasValue(data.sleep.efficiency) && (
+              {sleepScore ? (
+                <div className="sleep-efficiency-ring">
+                  <RadialProgress
+                    value={sleepScore.value}
+                    color="var(--category-sleep)"
+                    label={sleepScore.estimated ? 'Est. score' : 'Sleep score'}
+                    valueLabel={formatNumber(sleepScore.value)}
+                    size={116}
+                  />
+                </div>
+              ) : hasValue(data.sleep.efficiency) && (
                 <div className="sleep-efficiency-ring">
                   <RadialProgress
                     value={data.sleep.efficiency}
@@ -788,7 +801,9 @@ export function SleepView({ data }: ViewProps) {
               )}
             </div>
             <div className="sleep-bullets">
-              {hasValue(data.sleep.score) && <BulletChart value={data.sleep.score} max={100} label="Sleep score" valueLabel={`${formatNumber(data.sleep.score)} / 100 · ${sleepScoreCategory(data.sleep.score)}`} color="var(--category-sleep)" />}
+              {sleepScore && <BulletChart value={sleepScore.value} max={100} label={sleepScore.estimated ? 'Sleep score (estimated)' : 'Sleep score'} valueLabel={`${formatNumber(sleepScore.value)} / 100 · ${sleepScoreCategory(sleepScore.value)}`} color="var(--category-sleep)" />}
+              {sleepScore?.estimated && <p className="sleep-score-note">Estimated from time asleep, deep and REM share, and efficiency. Google's API does not provide a sleep score, so this will not match the Google Health app.</p>}
+              {hasValue(data.sleep.efficiency) && sleepScore && <BulletChart value={data.sleep.efficiency} max={100} label="Efficiency" valueLabel={`${formatNumber(data.sleep.efficiency)}%`} color="var(--category-sleep)" />}
               {hasValue(data.sleep.totalMinutes) && hasValue(data.sleep.goalMinutes) && (
                 <BulletChart
                   value={data.sleep.totalMinutes}

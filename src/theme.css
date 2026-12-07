@@ -655,3 +655,4 @@ input:focus-visible,
 .assistant-provider { display: inline-flex; gap: 2px; padding: 3px; margin: 10px 14px 0; border-radius: 999px; background: var(--secondary); width: calc(100% - 28px); flex: 0 0 auto; }
 .assistant-provider button { flex: 1; border: 0; border-radius: 999px; padding: 7px 10px; background: transparent; color: var(--muted-foreground); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .assistant-provider button.is-active { background: var(--card); color: var(--foreground); box-shadow: 0 1px 2px rgb(0 0 0 / .12); }
+.sleep-score-note { margin: 2px 0 6px; color: var(--muted-foreground); font-size: 12.5px; line-height: 1.45; }
